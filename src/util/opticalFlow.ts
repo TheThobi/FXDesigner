@@ -15,6 +15,8 @@ const RADIUS = 2;
 /** Tikhonov term: flat areas (no gradient) get no motion instead of noise. */
 const REGULARIZE = 1e-3;
 const ITERATIONS = 3;
+/** Confidence-weighted blurs of the flow after each pyramid level. */
+const SMOOTH_PASSES = 2;
 
 function downsample(l: Level): Level {
   const w = Math.max(1, l.w >> 1);
@@ -90,16 +92,20 @@ export function opticalFlow(
     const lb = pb[level]!;
     const { w, h } = la;
     if (level < pa.length - 1) {
-      // Upsample the coarser flow (×2 in size and magnitude).
+      // Upsample the coarser flow (×2 in size and magnitude), bilinearly: nearest-neighbour
+      // leaves 2^level px blocks wherever the finer levels find no gradient to correct them.
       const prev = pa[level + 1]!;
+      const pu: Level = { w: prev.w, h: prev.h, data: u };
+      const pv: Level = { w: prev.w, h: prev.h, data: v };
       const nu = new Float32Array(w * h);
       const nv = new Float32Array(w * h);
       for (let y = 0; y < h; y++)
         for (let x = 0; x < w; x++) {
-          const px = Math.min(prev.w - 1, x >> 1);
-          const py = Math.min(prev.h - 1, y >> 1);
-          nu[y * w + x] = u[py * prev.w + px]! * 2;
-          nv[y * w + x] = v[py * prev.w + px]! * 2;
+          // Pixel centers: fine x covers coarse (x + 0.5) / 2 - 0.5.
+          const cx = (x + 0.5) * 0.5 - 0.5;
+          const cy = (y + 0.5) * 0.5 - 0.5;
+          nu[y * w + x] = sample(pu, cx, cy) * 2;
+          nv[y * w + x] = sample(pv, cx, cy) * 2;
         }
       u = nu;
       v = nv;
@@ -155,6 +161,35 @@ export function opticalFlow(
         // Clamp each update: LK is only valid for small steps.
         u[i] = u[i]! + Math.max(-2, Math.min(2, du));
         v[i] = v[i]! + Math.max(-2, Math.min(2, dv));
+      }
+    }
+    // Confidence-weighted smoothing: textured pixels (well-conditioned fit) spread their motion
+    // over flat ones, which LK cannot solve and would otherwise keep noise or coarse values.
+    const conf = new Float32Array(w * h);
+    let meanConf = 0;
+    for (let i = 0; i < w * h; i++) {
+      const tr = (sxx[i]! + syy[i]!) * 0.5;
+      const d = Math.sqrt(((sxx[i]! - syy[i]!) * 0.5) ** 2 + sxy[i]! ** 2);
+      conf[i] = Math.max(0, tr - d); // smallest eigenvalue of the structure tensor
+      meanConf += conf[i]!;
+    }
+    const floor = (meanConf / (w * h)) * 0.01 + 1e-12;
+    for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+      const wu = new Float32Array(w * h);
+      const wv = new Float32Array(w * h);
+      const wc = new Float32Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const c = conf[i]! + floor;
+        wu[i] = u[i]! * c;
+        wv[i] = v[i]! * c;
+        wc[i] = c;
+      }
+      const su = boxSum(wu, w, h, RADIUS);
+      const sv = boxSum(wv, w, h, RADIUS);
+      const sc = boxSum(wc, w, h, RADIUS);
+      for (let i = 0; i < w * h; i++) {
+        u[i] = su[i]! / sc[i]!;
+        v[i] = sv[i]! / sc[i]!;
       }
     }
   }

@@ -109,7 +109,8 @@ export async function renderFlipbook(
 /**
  * Motion vector sheet of a flipbook (same layout): for each frame, the optical flow to the next
  * one (the last to the first when `loop`), in frame UV units with Y up, stored as
- * RG = 0.5 + vector / (2 × strength). `strength` (the largest component) goes to the material.
+ * RG = 0.5 + vector / (2 × strength). `strength` (the 99.5th percentile of the largest
+ * component; rarer, larger vectors are clamped) goes to the material.
  */
 export async function renderMotionVectors(
   frames: readonly Uint8ClampedArray[],
@@ -131,11 +132,17 @@ export async function renderMotionVectors(
     );
     await new Promise((r) => setTimeout(r, 0));
   }
-  let strength = 0;
+  // Strength from a high percentile, not the max: a few outliers would otherwise squeeze every
+  // other vector onto a handful of 8-bit levels (visible bands). Outliers clamp instead.
+  const step = Math.max(1, Math.floor((flows.length * count) / 262144));
+  const samples: number[] = [];
+  let k = 0;
   for (const { u, v } of flows)
-    for (let p = 0; p < count; p++)
-      strength = Math.max(strength, Math.abs(u[p]! / fw), Math.abs(v[p]! / fh));
-  strength = Math.max(0.001, Math.ceil(strength * 1000) / 1000);
+    for (let p = 0; p < count; p++, k++)
+      if (k % step === 0) samples.push(Math.max(Math.abs(u[p]! / fw), Math.abs(v[p]! / fh)));
+  const sorted = Float32Array.from(samples).sort();
+  const robust = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.995))] ?? 0;
+  const strength = Math.max(0.001, Math.ceil(robust * 1000) / 1000);
   const { canvas, ctx } = canvas2d(columns * fw, rows * fh);
   flows.forEach(({ u, v }, i) => {
     const px = new Uint8ClampedArray(count * 4);

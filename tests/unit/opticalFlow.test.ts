@@ -43,6 +43,21 @@ describe('opticalFlow', () => {
     expect(sv / n).toBeCloseTo(dy, 0);
   });
 
+  it('gives a smooth field (no pyramid blocks) for a translation', () => {
+    const w = 64;
+    const h = 64;
+    const { u, v } = opticalFlow(image(w, h, 0, 0), image(w, h, 3, 2), w, h);
+    // Interior only: clamped borders break brightness constancy.
+    let jump = 0;
+    for (let y = 4; y < h - 4; y++)
+      for (let x = 4; x < w - 4; x++) {
+        const i = y * w + x;
+        jump = Math.max(jump, Math.abs(u[i]! - u[i - 1]!), Math.abs(v[i]! - v[i - 1]!));
+        jump = Math.max(jump, Math.abs(u[i]! - u[i - w]!), Math.abs(v[i]! - v[i - w]!));
+      }
+    expect(jump).toBeLessThan(0.5);
+  });
+
   it('finds no motion between identical frames', () => {
     const img = image(32, 32, 0, 0);
     const { u, v } = opticalFlow(img, img, 32, 32);
